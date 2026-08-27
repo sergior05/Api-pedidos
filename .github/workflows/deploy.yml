@@ -1,0 +1,66 @@
+name: Deploy API pedidos
+
+# Se dispara cada vez que se hace push a la rama main
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      # Paso 1: descarga el código del repositorio al runner de GitHub
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      # Paso 2: autentica contra Azure Container Registry
+      - name: Login a ACR
+        uses: azure/docker-login@v1
+        with:
+          login-server: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      # Paso 3: construye la imagen y la sube a ACR
+      # github.sha es el hash del commit — cada imagen queda etiquetada
+      # con el commit exacto que la generó, para poder rastrearla
+      - name: Build y push de la imagen
+        run: |
+          docker build -t ${{ secrets.ACR_LOGIN_SERVER }}/api-pedidos:${{ github.sha }} .
+          docker push ${{ secrets.ACR_LOGIN_SERVER }}/api-pedidos:${{ github.sha }}
+
+  deploy:
+    # Este job solo corre si build-and-push terminó exitosamente
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      # Autenticación contra Azure usando el Service Principal
+      - name: Login a Azure
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      # Despliega (o actualiza) el contenedor en Azure Container Instances
+      - name: Deploy a Container Instances
+        uses: azure/aci-deploy@v1
+        with:
+          resource-group: rg-pipeline-pedidos
+          dns-name-label: api-pedidos-${{ github.repository_owner }}
+          image: ${{ secrets.ACR_LOGIN_SERVER }}/api-pedidos:${{ github.sha }}
+          registry-login-server: ${{ secrets.ACR_LOGIN_SERVER }}
+          registry-username: ${{ secrets.ACR_USERNAME }}
+          registry-password: ${{ secrets.ACR_PASSWORD }}
+          name: aci-api-pedidos
+          location: centralus
+          ports: 3002
+          environment-variables: |
+            DB_HOST=${{ secrets.DB_HOST }}
+            DB_PORT=5432
+            DB_NAME=clientes_db
+            DB_USER=apiuser
+            PORT=3002
+            DB_SCHEMA=pedido
+            API_CLIENTES_URL=http://api-clientes-${{ github.repository_owner }}.centralus.azurecontainer.io:3000
+            API_PLATOS_URL=http://api-platos-${{ github.repository_owner }}.centralus.azurecontainer.io:3001
+          secure-environment-variables: |
+            DB_PASSWORD=${{ secrets.DB_PASSWORD }}
